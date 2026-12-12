@@ -25,6 +25,7 @@ fn main() -> Result<()> {
 
     let mut last_heard = Instant::now();
     let mut last_shown = None;
+    let mut votes = 0u64;
 
     loop {
         let mut idle = true;
@@ -36,7 +37,7 @@ fn main() -> Result<()> {
             if last_shown != Some(current) {
                 last_shown = Some(current);
                 println!(
-                    "slot {} {} progress={}% space_left={}",
+                    "slot {} {} progress={}% space_left={} votes_seen={votes}",
                     progress.current_slot,
                     leader_state_name(progress.leader_state),
                     progress.current_slot_progress,
@@ -44,6 +45,17 @@ fn main() -> Result<()> {
                 );
             }
         }
+
+        idle &= !session.next_transaction(|tx| {
+            if tx.is_vote {
+                votes += 1;
+                return;
+            }
+            let signature = first_signature(tx.bytes)
+                .map(|signature| bs58::encode(signature).into_string())
+                .unwrap_or_else(|| "unknown format".to_string());
+            println!("transaction {signature} ({} bytes)", tx.bytes.len());
+        });
 
         if last_heard.elapsed() > SILENCE_LIMIT {
             bail!(
@@ -63,5 +75,34 @@ fn leader_state_name(state: u8) -> &'static str {
         LEADER_STARTING => "leader-starting",
         LEADER_READY => "leader-ready",
         _ => "unknown-state",
+    }
+}
+
+/// Legacy and v0 transactions start with a signature count, then 64 bytes per signature.
+fn first_signature(transaction: &[u8]) -> Option<&[u8]> {
+    match transaction.first()? {
+        1..=127 => transaction.get(1..65),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_first_signature() {
+        let mut transaction = vec![1];
+        transaction.extend([7; 64]);
+        transaction.extend([9; 100]);
+        assert_eq!(first_signature(&transaction), Some(&[7; 64][..]));
+    }
+
+    #[test]
+    fn rejects_bytes_without_a_leading_signature() {
+        assert_eq!(first_signature(&[]), None);
+        assert_eq!(first_signature(&[1, 2, 3]), None);
+        assert_eq!(first_signature(&[0; 100]), None);
+        assert_eq!(first_signature(&[0x81; 100]), None);
     }
 }
