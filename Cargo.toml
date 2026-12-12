@@ -4,5 +4,8 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# Agave checks these versions on connect. They must match v4.5.0 exactly.
 [dependencies]
+agave-scheduler-bindings = "=8.0.0"
+agave-scheduler-handshake = "=10.0.0"
 anyhow = "1"
