@@ -1,8 +1,7 @@
-mod shm;
-
 use {
     agave_scheduler_bindings::{LEADER_READY, LEADER_STARTING, NOT_LEADER},
     anyhow::{Context, Result, bail},
+    solana_scheduler::shm,
     std::{
         path::PathBuf,
         thread::sleep,
