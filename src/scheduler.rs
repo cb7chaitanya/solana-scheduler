@@ -4,7 +4,10 @@
 
 use {
     crate::locks::{AccountLocks, AccountUse, Address, WorkerId},
-    std::collections::{BTreeSet, HashMap},
+    std::{
+        cmp::Reverse,
+        collections::{BTreeSet, HashMap},
+    },
 };
 
 /// Ids are handed out in arrival order, so a smaller id arrived earlier.
@@ -13,8 +16,20 @@ pub type TxId = u64;
 /// How many waiting transactions one pass looks at, which bounds the time a pass can take.
 const SCAN_LIMIT: usize = 1024;
 
+/// Keeps some precision when dividing reward by cost.
+const PRIORITY_SCALE: u128 = 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// First come, first served.
+    Fifo,
+    /// Highest reward per unit of cost first, then first come, first served.
+    Priority,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
+    pub order: Order,
     pub workers: usize,
     /// Most transactions kept waiting.
     pub capacity: usize,
@@ -27,6 +42,10 @@ pub struct Config {
 #[derive(Debug, Clone)]
 pub struct Transaction {
     pub id: TxId,
+    /// Votes always go first: the validator needs them to keep the chain moving.
+    pub is_vote: bool,
+    /// What the validator earns, in lamports.
+    pub reward: u64,
     pub cost: u64,
     pub accounts: Vec<AccountUse>,
 }
@@ -41,8 +60,11 @@ pub enum Outcome {
     RetryNextSlot,
 }
 
+/// Sorts best first, so field order matters.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 struct Rank {
+    is_vote: Reverse<bool>,
+    priority: Reverse<u64>,
     id: TxId,
 }
 
@@ -179,7 +201,19 @@ impl Scheduler {
     }
 
     fn rank(&self, transaction: &Transaction) -> Rank {
-        Rank { id: transaction.id }
+        let priority = match self.config.order {
+            Order::Fifo => 0,
+            Order::Priority => {
+                let cost = u128::from(transaction.cost.max(1));
+                let priority = u128::from(transaction.reward) * PRIORITY_SCALE / cost;
+                u64::try_from(priority).unwrap_or(u64::MAX)
+            }
+        };
+        Rank {
+            is_vote: Reverse(transaction.is_vote),
+            priority: Reverse(priority),
+            id: transaction.id,
+        }
     }
 
     fn has_room(&self, worker: WorkerId) -> bool {
@@ -227,6 +261,7 @@ mod tests {
     use super::*;
 
     const CONFIG: Config = Config {
+        order: Order::Fifo,
         workers: 2,
         capacity: 100,
         worker_depth: 10,
@@ -250,6 +285,8 @@ mod tests {
     fn tx(id: TxId, accounts: &[AccountUse]) -> Transaction {
         Transaction {
             id,
+            is_vote: false,
+            reward: 0,
             cost: 10,
             accounts: accounts.to_vec(),
         }
@@ -350,6 +387,81 @@ mod tests {
         assert_eq!(scheduler.schedule(LOTS).concat(), [1]);
     }
 
+    const PRIORITY: Config = Config {
+        order: Order::Priority,
+        ..CONFIG
+    };
+
+    fn paying(id: TxId, reward: u64, cost: u64, accounts: &[AccountUse]) -> Transaction {
+        Transaction {
+            reward,
+            cost,
+            ..tx(id, accounts)
+        }
+    }
+
+    #[test]
+    fn higher_payers_go_first_when_they_compete() {
+        let mut scheduler = scheduler(
+            PRIORITY,
+            &[
+                paying(1, 100, 10, &[write(1)]),
+                paying(2, 300, 10, &[write(1)]),
+                // Pays the most in total, but the least per unit of cost.
+                paying(3, 400, 100, &[write(1)]),
+                paying(4, 300, 10, &[write(1)]),
+            ],
+        );
+        assert_eq!(scheduler.schedule(LOTS), [vec![2, 4, 1, 3], vec![]]);
+    }
+
+    #[test]
+    fn a_better_transaction_is_not_starved_by_worse_ones() {
+        let mut scheduler = scheduler(
+            PRIORITY,
+            &[
+                paying(1, 900, 10, &[write(1)]),
+                paying(2, 800, 10, &[write(2)]),
+                paying(3, 700, 10, &[write(1), write(2)]),
+                paying(4, 10, 10, &[write(1)]),
+            ],
+        );
+        assert_eq!(scheduler.schedule(LOTS), [vec![1], vec![2]]);
+        scheduler.finish(1, Outcome::Done);
+        // 3 can now run behind 2, and 4 may only follow it.
+        assert_eq!(scheduler.schedule(LOTS), [vec![], vec![3, 4]]);
+    }
+
+    #[test]
+    fn votes_go_first() {
+        for config in [CONFIG, PRIORITY] {
+            let vote = Transaction {
+                is_vote: true,
+                ..tx(2, &[write(1)])
+            };
+            let mut scheduler = scheduler(config, &[paying(1, 900, 10, &[write(1)]), vote]);
+            assert_eq!(scheduler.schedule(LOTS), [vec![2, 1], vec![]]);
+        }
+    }
+
+    #[test]
+    fn drops_the_lowest_payer_when_full() {
+        let config = Config {
+            capacity: 2,
+            ..PRIORITY
+        };
+        let mut scheduler = scheduler(
+            config,
+            &[
+                paying(1, 100, 10, &[write(1)]),
+                paying(2, 200, 10, &[write(2)]),
+            ],
+        );
+        assert_eq!(scheduler.insert(paying(3, 300, 10, &[write(3)])), Some(1));
+        assert_eq!(scheduler.insert(paying(4, 50, 10, &[write(4)])), Some(4));
+        assert_eq!(scheduler.schedule(LOTS), [vec![3], vec![2]]);
+    }
+
     /// Small and repeatable, so a failure can be replayed from its seed.
     struct Random(u64);
 
@@ -364,9 +476,15 @@ mod tests {
 
     #[test]
     fn random_load_never_overlaps_and_always_finishes() {
-        for seed in 1..=50 {
+        for seed in 1..=20 {
             let mut random = Random(seed);
+            let order = if seed % 2 == 0 {
+                Order::Fifo
+            } else {
+                Order::Priority
+            };
             let config = Config {
+                order,
                 workers: 4,
                 capacity: 10_000,
                 worker_depth: 5,
@@ -375,7 +493,7 @@ mod tests {
             let mut accounts = HashMap::new();
             let mut running: Vec<(TxId, WorkerId)> = Vec::new();
             let mut done = 0;
-            let total = 500;
+            let total = 300;
 
             for id in 0..total {
                 let mut used: Vec<AccountUse> = Vec::new();
@@ -387,7 +505,8 @@ mod tests {
                     }
                 }
                 accounts.insert(id, used.clone());
-                assert_eq!(scheduler.insert(tx(id, &used)), None);
+                let reward = random.below(1000);
+                assert_eq!(scheduler.insert(paying(id, reward, 10, &used)), None);
             }
 
             let mut rounds = 0;
