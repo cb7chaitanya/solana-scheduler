@@ -19,7 +19,7 @@ fn main() -> Result<()> {
         .nth(1)
         .context("usage: solana-scheduler <ledger-path>/scheduler_bindings.ipc")?
         .into();
-    let mut session = shm::Session::connect(&path)?;
+    let mut session = shm::Session::connect(&path, 1)?;
     println!("connected to {}", path.display());
 
     let mut last_heard = Instant::now();
@@ -45,15 +45,17 @@ fn main() -> Result<()> {
             }
         }
 
-        idle &= !session.next_transaction(|tx| {
-            if tx.is_vote {
+        if let Some(incoming) = session.next_transaction() {
+            idle = false;
+            if incoming.is_vote {
                 votes += 1;
-                return;
+            } else {
+                let bytes = session.bytes(incoming.id);
+                let signature = first_signature(bytes).unwrap_or_else(|| "unknown format".into());
+                println!("transaction {signature} ({} bytes)", bytes.len());
             }
-            let signature =
-                first_signature(tx.bytes).unwrap_or_else(|| "unknown format".to_string());
-            println!("transaction {signature} ({} bytes)", tx.bytes.len());
-        });
+            session.free(incoming.id);
+        }
 
         if last_heard.elapsed() > SILENCE_LIMIT {
             bail!(
