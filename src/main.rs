@@ -1,7 +1,7 @@
 use {
     agave_scheduler_bindings::{LEADER_READY, LEADER_STARTING, NOT_LEADER},
     anyhow::{Context, Result, bail},
-    solana_scheduler::shm,
+    solana_scheduler::{shm, transaction::first_signature},
     std::{
         path::PathBuf,
         thread::sleep,
@@ -50,9 +50,8 @@ fn main() -> Result<()> {
                 votes += 1;
                 return;
             }
-            let signature = first_signature(tx.bytes)
-                .map(|signature| bs58::encode(signature).into_string())
-                .unwrap_or_else(|| "unknown format".to_string());
+            let signature =
+                first_signature(tx.bytes).unwrap_or_else(|| "unknown format".to_string());
             println!("transaction {signature} ({} bytes)", tx.bytes.len());
         });
 
@@ -74,34 +73,5 @@ fn leader_state_name(state: u8) -> &'static str {
         LEADER_STARTING => "leader-starting",
         LEADER_READY => "leader-ready",
         _ => "unknown-state",
-    }
-}
-
-/// Legacy and v0 transactions start with a signature count, then 64 bytes per signature.
-fn first_signature(transaction: &[u8]) -> Option<&[u8]> {
-    match transaction.first()? {
-        1..=127 => transaction.get(1..65),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_first_signature() {
-        let mut transaction = vec![1];
-        transaction.extend([7; 64]);
-        transaction.extend([9; 100]);
-        assert_eq!(first_signature(&transaction), Some(&[7; 64][..]));
-    }
-
-    #[test]
-    fn rejects_bytes_without_a_leading_signature() {
-        assert_eq!(first_signature(&[]), None);
-        assert_eq!(first_signature(&[1, 2, 3]), None);
-        assert_eq!(first_signature(&[0; 100]), None);
-        assert_eq!(first_signature(&[0x81; 100]), None);
     }
 }
