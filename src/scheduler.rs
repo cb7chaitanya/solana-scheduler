@@ -200,6 +200,24 @@ impl Scheduler {
         self.waiting.extend(self.next_slot.drain(..));
     }
 
+    /// Drops waiting transactions that arrived before `id` and returns them.
+    pub fn expire(&mut self, id: TxId) -> Vec<TxId> {
+        let mut expired = Vec::new();
+        let mut keep = |rank: &Rank| {
+            let fresh = rank.id >= id;
+            if !fresh {
+                expired.push(rank.id);
+            }
+            fresh
+        };
+        self.waiting.retain(&mut keep);
+        self.next_slot.retain(&mut keep);
+        for id in &expired {
+            self.transactions.remove(id);
+        }
+        expired
+    }
+
     fn rank(&self, transaction: &Transaction) -> Rank {
         let priority = match self.config.order {
             Order::Fifo => 0,
@@ -385,6 +403,19 @@ mod tests {
         let mut scheduler = scheduler(config, &[tx(1, &[write(1)])]);
         assert_eq!(scheduler.insert(tx(2, &[write(2)])), Some(2));
         assert_eq!(scheduler.schedule(LOTS).concat(), [1]);
+    }
+
+    #[test]
+    fn expires_old_transactions_but_not_running_ones() {
+        let all: Vec<_> = (1..=4).map(|id| tx(id, &[write(1)])).collect();
+        let mut scheduler = scheduler(CONFIG, &all);
+        assert_eq!(scheduler.schedule(20).concat(), [1, 2]);
+        scheduler.finish(2, Outcome::RetryNextSlot);
+
+        assert_eq!(scheduler.expire(4), [3, 2]);
+        assert_eq!((scheduler.waiting(), scheduler.running()), (1, 1));
+        scheduler.finish(1, Outcome::Done);
+        assert_eq!(scheduler.schedule(LOTS).concat(), [4]);
     }
 
     const PRIORITY: Config = Config {
