@@ -12,4 +12,5 @@ agave-transaction-view = "=10.1.0"
 rts-alloc = "=5.1.0"
 shaq = "=5.1.1"
 anyhow = "1"
+clap = { version = "4.6.10", features = ["derive"] }
 

@@ -3,7 +3,11 @@
 
 mod support;
 
-use support::{FakeAgave, Transfer, Verdict};
+use {
+    agave_scheduler_handshake::server::Server,
+    solana_scheduler::shm::Session,
+    support::{FakeAgave, Transfer, Verdict},
+};
 
 /// Enough to run out of the fake's shared memory if any kind of allocation is not freed.
 const ROUNDS: u64 = 30_000;
@@ -74,4 +78,16 @@ fn stops_sending_before_agave_queues_can_overflow() {
     }
     assert_eq!(sent, 256);
     assert_eq!(agave.answer_checks(|_, _| {}).len(), 256);
+}
+
+/// Uses the same server code as the validator, over a real socket.
+#[test]
+fn connects_to_agaves_own_handshake_server() {
+    let path = std::env::temp_dir().join(format!("scheduler-test-{}.ipc", std::process::id()));
+    let mut server = Server::new(&path).unwrap();
+    let accepting = std::thread::spawn(move || server.accept().map(|agave| agave.workers.len()));
+    let session = Session::connect(&path, 3);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(accepting.join().unwrap().unwrap(), 3);
+    assert_eq!(session.unwrap().workers(), 3);
 }
