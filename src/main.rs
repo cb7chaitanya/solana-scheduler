@@ -34,6 +34,10 @@ struct Args {
     /// Most transactions queued on one worker.
     #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u32).range(1..=4096))]
     worker_depth: u32,
+    /// Cost units to queue on one worker. More keeps workers busy, less wastes less work when a
+    /// slot ends. At Agave's rate of 30 units per microsecond, the default is about 17 ms.
+    #[arg(long, default_value_t = 500_000, value_parser = clap::value_parser!(u64).range(1..))]
+    worker_cost: u64,
     /// Print the signature of every transaction that arrives, lands or is dropped.
     #[arg(long)]
     log_transactions: bool,
@@ -57,6 +61,7 @@ fn main() -> Result<()> {
         workers: usize::from(args.workers),
         capacity: args.capacity as usize,
         worker_depth: args.worker_depth as usize,
+        worker_cost: args.worker_cost,
     };
     let session = Session::connect(&args.socket, config.workers)?;
     let mut engine = Engine::new(session, config, args.log_transactions)?;

@@ -24,6 +24,7 @@ const CONFIG: Config = Config {
     workers: 2,
     capacity: 10_000,
     worker_depth: 128,
+    worker_cost: u64::MAX,
 };
 
 fn start(config: Config) -> (FakeAgave, Engine) {
@@ -268,6 +269,7 @@ fn random_traffic_all_lands_without_overlap_or_leaks() {
             workers: 4,
             capacity: 20_000,
             worker_depth: 100,
+            worker_cost: 20_000,
         };
         let (mut agave, mut engine) = start(config);
         let mut random = Random(7);

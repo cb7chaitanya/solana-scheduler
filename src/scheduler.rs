@@ -36,6 +36,9 @@ pub struct Config {
     /// Most transactions queued on one worker. Deeper queues keep workers busy, but a better
     /// transaction that arrives later has to wait behind them.
     pub worker_depth: usize,
+    /// Stop adding to a worker once its queue costs this much. When a slot ends, queued work
+    /// bounces, and a batch that is only partly done is lost, so this bounds the waste.
+    pub worker_cost: u64,
 }
 
 /// A transaction that passed its checks.
@@ -89,6 +92,7 @@ pub struct Scheduler {
 impl Scheduler {
     pub fn new(config: Config) -> Self {
         assert!(config.workers > 0 && config.capacity > 0 && config.worker_depth > 0);
+        assert!(config.worker_cost > 0);
         Self {
             config,
             transactions: HashMap::new(),
@@ -236,6 +240,7 @@ impl Scheduler {
 
     fn has_room(&self, worker: WorkerId) -> bool {
         self.load[worker].transactions < self.config.worker_depth
+            && self.load[worker].cost < self.config.worker_cost
     }
 
     fn any_worker_has_room(&self) -> bool {
@@ -283,6 +288,7 @@ mod tests {
         workers: 2,
         capacity: 100,
         worker_depth: 10,
+        worker_cost: u64::MAX,
     };
     const LOTS: u64 = u64::MAX;
 
@@ -373,6 +379,28 @@ mod tests {
         assert_eq!(scheduler.schedule(LOTS), [vec![], vec![]]);
         scheduler.finish(2, Outcome::Done);
         assert_eq!(scheduler.schedule(LOTS), [vec![], vec![3]]);
+    }
+
+    #[test]
+    fn queues_few_expensive_transactions_but_never_none() {
+        let config = Config {
+            workers: 1,
+            worker_cost: 25,
+            ..CONFIG
+        };
+        let mut scheduler = scheduler(
+            config,
+            &[
+                paying(1, 0, 1000, &[write(1)]),
+                tx(2, &[write(2)]),
+                tx(3, &[write(3)]),
+                tx(4, &[write(4)]),
+                tx(5, &[write(5)]),
+            ],
+        );
+        assert_eq!(scheduler.schedule(LOTS), [vec![1]]);
+        scheduler.finish(1, Outcome::Done);
+        assert_eq!(scheduler.schedule(LOTS), [vec![2, 3, 4]]);
     }
 
     #[test]
@@ -519,6 +547,7 @@ mod tests {
                 workers: 4,
                 capacity: 10_000,
                 worker_depth: 5,
+                worker_cost: 45,
             };
             let mut scheduler = Scheduler::new(config);
             let mut accounts = HashMap::new();
