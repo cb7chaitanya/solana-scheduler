@@ -1,6 +1,11 @@
 #!/bin/bash
-# Run inside the dev container. Passes if a transfer we send shows up in our program.
+# Run on x86_64 Linux with Agave v4.5.0 installed. Passes if our scheduler lands transfers on a
+# real validator and notices when the validator goes away.
+# usage: live-check.sh [fifo|priority] [number of transfers]
 set -euo pipefail
+
+order=${1:-priority}
+count=${2:-20}
 
 dir=$(mktemp -d)
 ledger=$dir/ledger
@@ -14,7 +19,7 @@ fail() {
   exit 1
 }
 
-cargo build --locked --quiet
+cargo build --release --locked --quiet
 solana-keygen new --no-bip39-passphrase --silent --outfile "$dir/payer.json"
 solana-keygen new --no-bip39-passphrase --silent --outfile "$dir/receiver.json"
 receiver=$(solana-keygen pubkey "$dir/receiver.json")
@@ -30,26 +35,32 @@ for _ in $(seq 120); do
 done
 [ -S "$socket" ] || fail "validator did not open $socket"
 
-target/debug/solana-scheduler "$socket" >"$dir/scheduler.log" 2>&1 &
+target/release/solana-scheduler "$socket" --order "$order" --log-transactions >"$dir/scheduler.log" 2>&1 &
 scheduler=$!
 sleep 5
 kill -0 $scheduler 2>/dev/null || fail "scheduler exited"
 
-signature=$(solana -ul --keypair "$dir/payer.json" transfer --no-wait \
-  --allow-unfunded-recipient "$receiver" 1 | awk '/Signature/ {print $2}')
-[ -n "$signature" ] || fail "transfer was not sent"
-echo "sent $signature"
-
-for _ in $(seq 30); do
-  grep -q "transaction $signature" "$dir/scheduler.log" && break
-  sleep 1
+signatures=()
+for amount in $(seq "$count"); do
+  # A different amount each time, or identical transfers would count as duplicates.
+  signature=$(solana -ul --keypair "$dir/payer.json" transfer --no-wait \
+    --allow-unfunded-recipient "$receiver" "1.$(printf %06d "$amount")" | awk '/Signature/ {print $2}')
+  [ -n "$signature" ] || fail "transfer $amount was not sent"
+  signatures+=("$signature")
 done
-grep -q "transaction $signature" "$dir/scheduler.log" || fail "transfer never arrived"
 
-echo "--- scheduler output"
-head -n 8 "$dir/scheduler.log"
-echo ...
-grep -m1 -B3 -A3 "transaction $signature" "$dir/scheduler.log"
+for signature in "${signatures[@]}"; do
+  for _ in $(seq 30); do
+    grep -q "^landed $signature" "$dir/scheduler.log" && break
+    sleep 1
+  done
+  grep -q "^landed $signature" "$dir/scheduler.log" || fail "$signature did not land"
+  solana -ul confirm "$signature" | grep -qE "Processed|Confirmed|Finalized" ||
+    fail "the validator does not know $signature"
+done
+kill -0 $scheduler 2>/dev/null || fail "scheduler exited"
+echo "$count transfers landed"
+grep "^slot=" "$dir/scheduler.log" | tail -n 3
 
 kill -9 $validator
 for _ in $(seq 15); do kill -0 $scheduler 2>/dev/null || break; sleep 1; done
