@@ -63,6 +63,9 @@ pub struct Engine {
     progress: Option<ProgressMessage>,
     /// Cost that landed since the last progress message, so is not in its numbers yet.
     landed_cost: u64,
+    /// Agave said the block is closed, which its last progress message did not know yet. Sending
+    /// more before the next message would only bounce.
+    block_closed: bool,
     last_heard: Instant,
     /// The first id that could have arrived in each recent slot, oldest first.
     slot_starts: VecDeque<(u64, TxId)>,
@@ -94,6 +97,7 @@ impl Engine {
             details: HashMap::new(),
             progress: None,
             landed_cost: 0,
+            block_closed: false,
             last_heard: Instant::now(),
             slot_starts: VecDeque::new(),
             next_id: 0,
@@ -140,6 +144,7 @@ impl Engine {
             busy = true;
             self.last_heard = Instant::now();
             self.landed_cost = 0;
+            self.block_closed = false;
             let slot = progress.current_slot;
             let previous = self.progress.replace(progress);
             if previous.is_none_or(|previous| previous.current_slot != slot) {
@@ -266,7 +271,7 @@ impl Engine {
         let Some(progress) = self.progress else {
             return false;
         };
-        if progress.leader_state != LEADER_READY {
+        if progress.leader_state != LEADER_READY || self.block_closed {
             return false;
         }
         let space = progress
@@ -309,10 +314,14 @@ impl Engine {
     fn on_executed(&mut self, executed: Executed) {
         let id = executed.id;
         let Some(response) = executed.response else {
+            self.block_closed = true;
             self.stats.retried += 1;
             self.scheduler.finish(id, Outcome::Retry);
             return;
         };
+        if response.not_included_reason == not_included_reasons::BANK_NOT_AVAILABLE {
+            self.block_closed = true;
+        }
 
         let outcome = outcome(response.not_included_reason);
         self.scheduler.finish(id, outcome);

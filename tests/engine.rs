@@ -159,8 +159,38 @@ fn full_blocks_wait_for_the_next_slot() {
     settle(&mut agave, &mut engine);
     agave.skip_next(0);
     settle(&mut agave, &mut engine);
+    agave.progress(3, LEADER_READY, SPACE);
+    settle(&mut agave, &mut engine);
     assert_eq!(queued(&agave, 0), [1]);
     assert_eq!(engine.stats().retried, 2);
+}
+
+#[test]
+fn does_not_resend_to_a_closed_block() {
+    let no_block = Verdict {
+        reason: not_included_reasons::BANK_NOT_AVAILABLE,
+        slot: 0,
+    };
+    for reported_late in [true, false] {
+        let (mut agave, mut engine) = start(CONFIG);
+        agave.send(Transfer::new(1, 1, 2), false);
+        agave.progress(1, LEADER_READY, SPACE);
+        settle(&mut agave, &mut engine);
+        if reported_late {
+            agave.skip_next(0);
+        } else {
+            agave.run_next(0, |_| no_block);
+        }
+        settle(&mut agave, &mut engine);
+        assert!(
+            queued(&agave, 0).is_empty(),
+            "resent without fresh progress"
+        );
+
+        agave.progress(2, LEADER_READY, SPACE);
+        settle(&mut agave, &mut engine);
+        assert_eq!(queued(&agave, 0), [1]);
+    }
 }
 
 #[test]
