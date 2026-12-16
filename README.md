@@ -1,0 +1,69 @@
+# solana-scheduler
+
+A program that runs beside an [Agave](https://github.com/anza-xyz/agave) validator and decides
+which transactions go into its blocks, and in what order.
+
+**Status: not yet run against a real validator.** It is tested against a stand-in that plays
+Agave's side of the shared memory queues. There are no benchmark results yet.
+
+## How it works
+
+Agave v4.5 can hand block building to an outside program through queues in shared memory:
+
+```text
+            incoming transactions, slot progress
+   Agave ------------------------------------------> scheduler
+     ^                                                  |
+     |   1. check these  (valid? fee? cost? accounts?)  |
+     +--------------------------------------------------+
+     |   2. run these    (one queue per worker)         |
+     +--------------------------------------------------+
+```
+
+1. Each transaction is checked by Agave, which reports its fee, cost and accounts.
+2. Good ones wait in order: `priority` (most reward per unit of cost first) or `fifo` (first
+   come, first served). Votes always go first.
+3. While the validator is building a block, the best ones that fit are handed to workers.
+4. Anything that did not fit, or ran too late, is tried again. The rest is freed.
+
+Two transactions that clash, meaning one writes an account the other uses, never run on
+different workers at the same time. They may queue on the same worker, which runs them in order.
+A transaction that has to wait also holds its accounts against lower ranked ones, so it cannot
+be starved.
+
+| File | What it does |
+|---|---|
+| `src/scheduler.rs` | picks what runs next and where |
+| `src/locks.rs` | tracks which worker uses which account |
+| `src/engine.rs` | the main loop |
+| `src/shm.rs` | all access to shared memory |
+| `src/transaction.rs` | reads the accounts out of a transaction |
+
+## Run it
+
+It needs x86_64 Linux and Agave **v4.5.0** exactly, because Agave refuses other versions.
+
+```sh
+solana-test-validator --enable-scheduler-bindings
+cargo run --release -- test-ledger/scheduler_bindings.ipc --order priority
+```
+
+If Agave stops talking to it, the program exits with `SESSION LOST`. Agave then builds blocks
+with its own scheduler, so treat any measurement after that message as invalid.
+
+`scripts/live-check.sh` starts a validator, lands some transfers and checks the result.
+
+## Test it
+
+```sh
+docker build --platform linux/amd64 -t solana-scheduler-dev .
+docker run --rm --platform linux/amd64 -v "$PWD":/work solana-scheduler-dev cargo test
+```
+
+On macOS `cargo test` works too, but skips the shared memory tests. The validator does not run in
+Docker on Apple silicon: it needs `io_uring`, which the x86 emulation lacks.
+
+## Related work
+
+[OliverNChalk/agave-scheduler](https://github.com/OliverNChalk/agave-scheduler) has several
+schedulers for an earlier version of this interface.
