@@ -5,6 +5,7 @@
 # usage: compare.sh [results folder]
 # Settings, with their defaults:
 #   RUNS=5 SHAPES="unrelated hot mix" RATE=3000 COUNT=30000 WORK=45 MAX_TIP=200000
+#   FIRST_SEED=1   change this after tuning, so results are not judged on the same traffic
 set -euo pipefail
 
 runs=${RUNS:-5}
@@ -13,6 +14,7 @@ rate=${RATE:-3000}
 count=${COUNT:-30000}
 work=${WORK:-45}
 max_tip=${MAX_TIP:-200000}
+first_seed=${FIRST_SEED:-1}
 schedulers=(builtin fifo priority)
 
 out=${1:-results}
@@ -89,7 +91,7 @@ for ((i = 0; i < runs; i++)); do
     for ((j = 0; j < ${#schedulers[@]}; j++)); do
       name=${schedulers[(i + j) % ${#schedulers[@]}]}
       echo "run $((i + 1)) of $runs: $shape, $name"
-      run "$name" "$shape" $((i + 1))
+      run "$name" "$shape" $((first_seed + i))
       grep -E "asked for|per block" "$dir/load.log" | sed 's/^/  /'
     done
   done
@@ -98,7 +100,7 @@ done
 {
   echo "- $(solana-test-validator --version)"
   echo "- $(nproc) CPUs, $(uname -srm)"
-  echo "- $count transactions at $rate a second, $work signature checks each, tips up to $max_tip lamports"
+  echo "- $count transactions at $rate a second, $work signature checks each, tips up to $max_tip lamports, seeds from $first_seed"
   echo
   "$bin/summary" "$results"
 } | tee "$out/summary.md"
