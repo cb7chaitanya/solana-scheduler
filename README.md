@@ -70,6 +70,17 @@ cargo run --release -p load -- --funder mint.json --shape mix --count 50000 --ra
 | `hot` | everyone pays one account |
 | `mix` | some popular accounts and a few high bids, in made-up shares |
 
+## Compare schedulers
+
+```sh
+scripts/compare.sh
+```
+
+This sends more traffic than fits, to Agave's built-in scheduler and to both of ours, and writes
+tables to `results/summary.md`. Every run gets a fresh validator and the same seeds. Only blocks
+made while traffic is arriving count, because given time everything lands and all schedulers earn
+the same. A run stops with an error if our scheduler was not the one in charge.
+
 ## Test it
 
 ```sh
