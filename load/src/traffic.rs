@@ -9,7 +9,7 @@ pub enum Shape {
     Unrelated,
     /// Everyone pays one account, so none can run in parallel.
     Hot,
-    /// 3 in 10 pay one of a few popular accounts, and 1 in 20 bids a much higher fee. These
+    /// 3 in 10 pay one of a few popular accounts, and 1 in 20 tips up to 20 times more. These
     /// shares are made up, not measured on mainnet.
     Mix,
 }
@@ -20,26 +20,26 @@ const POPULAR_ACCOUNTS: u64 = 5;
 pub struct Payment {
     pub payer: usize,
     pub receiver: usize,
-    /// Priority fee bid, in micro-lamports per compute unit.
-    pub price: u64,
+    /// Priority fee, in lamports.
+    pub tip: u64,
 }
 
 pub struct Traffic {
     shape: Shape,
     accounts: usize,
-    max_price: u64,
+    max_tip: u64,
     random: Random,
     next: usize,
 }
 
 impl Traffic {
     /// `accounts` is the number of payers, and also of receivers.
-    pub fn new(shape: Shape, accounts: usize, max_price: u64, seed: u64) -> Self {
+    pub fn new(shape: Shape, accounts: usize, max_tip: u64, seed: u64) -> Self {
         assert!(accounts > POPULAR_ACCOUNTS as usize);
         Self {
             shape,
             accounts,
-            max_price,
+            max_tip,
             random: Random(seed),
             next: 0,
         }
@@ -53,14 +53,14 @@ impl Iterator for Traffic {
         let payer = self.next % self.accounts;
         self.next += 1;
         // Always draw the same number of random values, whatever is done with them.
-        let [price, bidder, popular, which] = std::array::from_fn(|_| self.random.next());
-        let mut price = price % (self.max_price + 1);
+        let [tip, bidder, popular, which] = std::array::from_fn(|_| self.random.next());
+        let mut tip = tip % (self.max_tip + 1);
         let receiver = match self.shape {
             Shape::Unrelated => payer,
             Shape::Hot => 0,
             Shape::Mix => {
                 if bidder % 20 == 0 {
-                    price = price.saturating_mul(20);
+                    tip = tip.saturating_mul(20);
                 }
                 if popular % 10 < 3 {
                     (which % POPULAR_ACCOUNTS) as usize
@@ -72,7 +72,7 @@ impl Iterator for Traffic {
         Some(Payment {
             payer,
             receiver,
-            price,
+            tip,
         })
     }
 }
@@ -125,7 +125,7 @@ mod tests {
         let popular = payments.iter().filter(|p| p.receiver != p.payer).count();
         // A few popular payments are to the payer's own receiver, so slightly under 3000.
         assert!((2800..3200).contains(&popular), "{popular}");
-        let high = payments.iter().filter(|p| p.price > 1000).count();
+        let high = payments.iter().filter(|p| p.tip > 1000).count();
         assert!((350..650).contains(&high), "{high}");
     }
 }

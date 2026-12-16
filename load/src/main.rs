@@ -1,21 +1,26 @@
+mod result;
 mod rpc;
 mod send;
 mod traffic;
 
 use {
-    anyhow::{Context, Result, anyhow, bail, ensure},
+    anyhow::{Result, anyhow, bail, ensure},
     clap::Parser,
-    rpc::{BlockTransaction, Rpc},
+    result::{Blocks, RunResult},
+    rpc::Rpc,
     send::Sender,
     solana_compute_budget_interface::ComputeBudgetInstruction,
     solana_hash::Hash,
     solana_keypair::{Keypair, read_keypair_file},
     solana_message::{Instruction, Message, VersionedMessage},
+    solana_pubkey::Pubkey,
     solana_signer::Signer,
     solana_system_interface::instruction::transfer,
     solana_transaction::versioned::VersionedTransaction,
     std::{
         collections::HashMap,
+        fs::OpenOptions,
+        io::Write,
         path::{Path, PathBuf},
         time::{Duration, Instant},
     },
@@ -29,6 +34,7 @@ const RECEIVER_FUNDS: u64 = 1_000_000;
 const TRANSFERS_PER_FUNDING: usize = 10;
 /// Three small built-in instructions need 450.
 const COMPUTE_LIMIT: u32 = 450;
+/// For each signature, including those in signature checks.
 const BASE_FEE: u64 = 5000;
 /// Long enough to be sure that nothing sent earlier can still land.
 const GIVE_UP_AFTER_SLOTS: u64 = 170;
@@ -56,15 +62,25 @@ struct Args {
     /// Number of paying accounts.
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(10..=50_000))]
     accounts: u32,
-    /// Highest normal priority fee bid, in micro-lamports per compute unit.
-    #[arg(long, default_value_t = 1_000_000)]
-    max_price: u64,
+    /// Highest normal priority fee, in lamports per transaction.
+    #[arg(long, default_value_t = 1000)]
+    max_tip: u64,
+    /// Signature checks each transaction asks for. Each costs 2,400 cost units and real CPU time,
+    /// so this is how to fill blocks.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=45))]
+    work: u8,
     #[arg(long, default_value_t = 1)]
     seed: u64,
-}
-
-struct Sent {
-    slot: u64,
+    /// Stop as soon as the blocks made while sending are known. Use this with more traffic than
+    /// fits, where waiting for the rest would hide which transactions were chosen first.
+    #[arg(long)]
+    overload: bool,
+    /// Add the result to this file, as one line of JSON.
+    #[arg(long)]
+    json: Option<PathBuf>,
+    /// What to call this run in the JSON.
+    #[arg(long, default_value = "")]
+    label: String,
 }
 
 #[tokio::main]
@@ -85,7 +101,8 @@ async fn main() -> Result<()> {
     let started = Instant::now();
     let mut sent = HashMap::with_capacity(args.count);
     let chain = follow(rpc.clone())?;
-    let traffic = Traffic::new(args.shape, accounts, args.max_price, args.seed);
+    let work = signature_checks(args.work);
+    let traffic = Traffic::new(args.shape, accounts, args.max_tip, args.seed);
     for (index, payment) in traffic.take(args.count).enumerate() {
         let due = Duration::from_secs_f64(index as f64 / f64::from(args.rate));
         if let Some(early) = due.checked_sub(started.elapsed())
@@ -100,17 +117,20 @@ async fn main() -> Result<()> {
             payer,
             &[
                 ComputeBudgetInstruction::set_compute_unit_limit(COMPUTE_LIMIT),
-                ComputeBudgetInstruction::set_compute_unit_price(payment.price),
+                ComputeBudgetInstruction::set_compute_unit_price(price(payment.tip)),
                 // A different amount each time, or repeats would count as duplicates.
                 transfer(
                     &payer.pubkey(),
                     &receivers[payment.receiver].pubkey(),
                     index as u64 + 1,
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(work.clone())
+            .collect::<Vec<_>>(),
             &blockhash,
         )?;
-        sent.insert(signature, Sent { slot });
+        sent.insert(signature, slot);
         sender.send(bytes).await?;
     }
     let sending = sender.finish().await? - started;
@@ -124,8 +144,29 @@ async fn main() -> Result<()> {
         args.rate
     );
 
-    let blocks = collect(&rpc, first_slot, &sent).await?;
-    report(&sent, &blocks);
+    let last_slot = rpc.slot("processed")?;
+
+    let give_up = if args.overload {
+        last_slot
+    } else {
+        last_slot + GIVE_UP_AFTER_SLOTS
+    };
+    let blocks = collect(&rpc, first_slot, give_up, &sent).await?;
+    // The last slot may have gone on after sending stopped.
+    let while_sending = first_slot..last_slot;
+    let base_fee = BASE_FEE * (1 + u64::from(args.work));
+    let Some(result) = RunResult::new(&sent, &blocks, while_sending, base_fee) else {
+        bail!("nothing landed while sending");
+    };
+    print!("{result}");
+    if let Some(path) = &args.json {
+        let mut line = result.to_json();
+        line["label"] = args.label.clone().into();
+        line["shape"] = format!("{:?}", args.shape).to_lowercase().into();
+        line["seed"] = args.seed.into();
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        writeln!(file, "{line}")?;
+    }
     Ok(())
 }
 
@@ -206,15 +247,13 @@ async fn fund(
     )
 }
 
-type Blocks = Vec<(u64, Vec<BlockTransaction>)>;
-
-/// Reads blocks until everything landed or can no longer land. Keeps only our transactions.
-async fn collect(rpc: &Rpc, first_slot: u64, sent: &HashMap<String, Sent>) -> Result<Blocks> {
-    let last_sent = sent
-        .values()
-        .map(|sent| sent.slot)
-        .max()
-        .context("nothing sent")?;
+/// Reads blocks until everything landed or `give_up` is reached. Keeps only our transactions.
+async fn collect(
+    rpc: &Rpc,
+    first_slot: u64,
+    give_up: u64,
+    sent: &HashMap<String, u64>,
+) -> Result<Blocks> {
     let mut blocks = Blocks::new();
     let mut next = first_slot;
     let mut landed = 0;
@@ -227,64 +266,53 @@ async fn collect(rpc: &Rpc, first_slot: u64, sent: &HashMap<String, Sent>) -> Re
             blocks.push((slot, ours));
         }
         next = next.max(newest + 1);
-        if landed >= sent.len() || newest > last_sent + GIVE_UP_AFTER_SLOTS {
+        if landed >= sent.len() || newest >= give_up {
             return Ok(blocks);
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
-fn report(sent: &HashMap<String, Sent>, blocks: &Blocks) {
-    // Blocks before the first or after the last landing say nothing about the scheduler.
-    let used = |(_, transactions): &&(u64, Vec<BlockTransaction>)| !transactions.is_empty();
-    let first = blocks.iter().position(|block| used(&block));
-    let last = blocks.iter().rposition(|block| used(&block));
-    let (Some(first), Some(last)) = (first, last) else {
-        println!("nothing landed");
-        return;
-    };
-    let blocks = &blocks[first..=last];
+/// The compute unit price that comes to `tip` lamports for one of our transactions.
+fn price(tip: u64) -> u64 {
+    tip.saturating_mul(1_000_000) / u64::from(COMPUTE_LIMIT)
+}
 
-    let all: Vec<_> = blocks
-        .iter()
-        .flat_map(|(_, transactions)| transactions)
-        .collect();
-    let failed = all.iter().filter(|transaction| transaction.failed).count();
-    let cost: u64 = all.iter().map(|transaction| transaction.cost).sum();
-    // Half of the base fee is burned. The validator keeps the rest.
-    let earned: u64 = all
-        .iter()
-        .map(|transaction| transaction.fee - BASE_FEE / 2)
-        .sum();
-    let mut waits: Vec<_> = blocks
-        .iter()
-        .flat_map(|(slot, transactions)| {
-            transactions
-                .iter()
-                .map(|transaction| slot.saturating_sub(sent[&transaction.signature].slot))
-        })
-        .collect();
-    waits.sort_unstable();
-    let percentile = |percent: usize| waits[(waits.len() - 1) * percent / 100];
-    let count = blocks.len() as u64;
-
-    println!("landed        {} of {}", all.len(), sent.len());
-    println!("failed        {failed}");
-    println!(
-        "blocks        {count} (slots {} to {})",
-        blocks[0].0,
-        blocks[blocks.len() - 1].0
-    );
-    println!("per block     {} transactions", all.len() as u64 / count);
-    println!("              {} cost units", cost / count);
-    println!("              {} lamports earned", earned / count);
-    println!("total earned  {earned} lamports");
-    println!(
-        "slots waited  {} typical, {} for the slowest 5%, {} at most",
-        percentile(50),
-        percentile(95),
-        percentile(100)
-    );
+/// Asks the validator to check the same valid signature `count` times.
+fn signature_checks(count: u8) -> Option<Instruction> {
+    const ED25519_PROGRAM: Pubkey =
+        Pubkey::from_str_const("Ed25519SigVerify111111111111111111111111111");
+    const THIS_INSTRUCTION: u16 = u16::MAX;
+    const MESSAGE: &[u8] = b"load";
+    if count == 0 {
+        return None;
+    }
+    let key = account("signer", 0);
+    let key_at = 2 + 14 * u16::from(count);
+    let signature_at = key_at + 32;
+    let message_at = signature_at + 64;
+    let mut data = vec![count, 0];
+    for _ in 0..count {
+        for field in [
+            signature_at,
+            THIS_INSTRUCTION,
+            key_at,
+            THIS_INSTRUCTION,
+            message_at,
+            MESSAGE.len() as u16,
+            THIS_INSTRUCTION,
+        ] {
+            data.extend(field.to_le_bytes());
+        }
+    }
+    data.extend(key.pubkey().to_bytes());
+    data.extend(key.sign_message(MESSAGE).as_ref());
+    data.extend(MESSAGE);
+    Some(Instruction {
+        program_id: ED25519_PROGRAM,
+        accounts: Vec::new(),
+        data,
+    })
 }
 
 #[cfg(test)]
@@ -308,6 +336,15 @@ mod tests {
             .map(|i| transfer(&payer.pubkey(), &account("receiver", i).pubkey(), 1))
             .collect();
         let (_, bytes) = signed(&payer, &transfers, &Hash::default()).unwrap();
+        assert!(bytes.len() <= 1232, "{}", bytes.len());
+
+        let heaviest = [
+            ComputeBudgetInstruction::set_compute_unit_limit(COMPUTE_LIMIT),
+            ComputeBudgetInstruction::set_compute_unit_price(1),
+            transfer(&payer.pubkey(), &account("receiver", 0).pubkey(), 1),
+            signature_checks(45).unwrap(),
+        ];
+        let (_, bytes) = signed(&payer, &heaviest, &Hash::default()).unwrap();
         assert!(bytes.len() <= 1232, "{}", bytes.len());
     }
 }
