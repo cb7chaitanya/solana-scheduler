@@ -3,8 +3,10 @@
 A program that runs beside an [Agave](https://github.com/anza-xyz/agave) validator and decides
 which transactions go into its blocks, and in what order.
 
-**Status: not yet run against a real validator.** It is tested against a stand-in that plays
-Agave's side of the shared memory queues. There are no benchmark results yet.
+**Status: works on a local Agave v4.5.0 test validator.** In both orders and all three traffic
+shapes below, 10,000 of 10,000 transfers landed at 1,000 a second, with all memory freed and the
+session intact. That is one node with made-up traffic, not mainnet. There is no comparison with
+Agave's built-in scheduler yet.
 
 ## How it works
 
@@ -41,7 +43,7 @@ be starved.
 
 ## Run it
 
-It needs x86_64 Linux and Agave **v4.5.0** exactly, because Agave refuses other versions.
+It needs Linux and Agave **v4.5.0** exactly, because Agave refuses other versions.
 
 ```sh
 solana-test-validator --enable-scheduler-bindings
@@ -51,7 +53,7 @@ cargo run --release -- test-ledger/scheduler_bindings.ipc --order priority
 If Agave stops talking to it, the program exits with `SESSION LOST`. Agave then builds blocks
 with its own scheduler, so treat any measurement after that message as invalid.
 
-`scripts/live-check.sh` starts a validator, lands some transfers and checks the result.
+`scripts/live-check.sh` starts a validator, lands 10,000 transfers and checks the result.
 
 ## Make some traffic
 
@@ -75,8 +77,9 @@ docker build --platform linux/amd64 -t solana-scheduler-dev .
 docker run --rm --platform linux/amd64 -v "$PWD":/work solana-scheduler-dev cargo test --workspace
 ```
 
-On macOS `cargo test --workspace` works too, but skips the shared memory tests. The validator does not run in
-Docker on Apple silicon: it needs `io_uring`, which the x86 emulation lacks.
+On macOS `cargo test --workspace` works too, but skips the shared memory tests. On
+Apple silicon the released validator does not run in Docker: it needs `io_uring`, which the x86
+emulation lacks. Building Agave v4.5.0 from source in an arm64 container does work.
 
 ## Related work
 
