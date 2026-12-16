@@ -53,14 +53,29 @@ with its own scheduler, so treat any measurement after that message as invalid.
 
 `scripts/live-check.sh` starts a validator, lands some transfers and checks the result.
 
+## Make some traffic
+
+`load` sends repeatable transfers to a local test validator and reports what its blocks held. The
+same `--seed` always gives the same traffic.
+
+```sh
+cargo run --release -p load -- --funder mint.json --shape mix --count 50000 --rate 10000
+```
+
+| Shape | Traffic |
+|---|---|
+| `unrelated` | transfers that share no accounts |
+| `hot` | everyone pays one account |
+| `mix` | some popular accounts and a few high bids, in made-up shares |
+
 ## Test it
 
 ```sh
 docker build --platform linux/amd64 -t solana-scheduler-dev .
-docker run --rm --platform linux/amd64 -v "$PWD":/work solana-scheduler-dev cargo test
+docker run --rm --platform linux/amd64 -v "$PWD":/work solana-scheduler-dev cargo test --workspace
 ```
 
-On macOS `cargo test` works too, but skips the shared memory tests. The validator does not run in
+On macOS `cargo test --workspace` works too, but skips the shared memory tests. The validator does not run in
 Docker on Apple silicon: it needs `io_uring`, which the x86 emulation lacks.
 
 ## Related work
