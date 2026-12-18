@@ -4,9 +4,9 @@
 made-up traffic, not mainnet. It shows a direction, nothing more. Fair numbers need a quiet server
 with dedicated cores.
 
-Run with `FIRST_SEED=201 RUNS=5 scripts/compare.sh`, inside Docker (8 arm64 cores) on an Apple
-laptop. Earlier trials used seeds 1 to 3 and 101 to 103 while the scheduler was being tuned, so
-these seeds were never used for tuning.
+Made by running `scripts/compare.sh` in Docker with 8 arm64 cores on an Apple laptop, with Agave
+built from source the same way `scripts/docker.sh` builds it. These were the first runs with seeds 201 to 205. Seeds 1 to 3 and 101 to 103 were
+used while tuning the scheduler, so they are left out.
 
 - solana-test-validator 4.5.0 (src:889c59a6; feat:426a0837, client:Agave)
 - 8 CPUs, Linux 7.0.12-linuxkit aarch64

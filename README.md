@@ -3,15 +3,33 @@
 A program that runs beside an [Agave](https://github.com/anza-xyz/agave) validator and decides
 which transactions go into its blocks, and in what order.
 
-**Status: works on a local Agave v4.5.0 test validator.** In both orders and all three traffic
-shapes below, 10,000 of 10,000 transfers landed at 1,000 a second, with all memory freed and the
-session intact. That is one node with made-up traffic, not mainnet.
+When more transactions arrive than fit in a block, a validator has to choose. Picking the ones
+that pay most for the space they use earns the validator more. Running transactions that touch
+different accounts side by side fits more in. This program makes those choices for Agave v4.5.
 
-In a [first comparison on a laptop](docs/laptop-comparison.md), with more traffic than fits, the
-`priority` order earned more per block than Agave's built-in scheduler in all 5 rounds of unrelated
-transfers (+11%) and of mixed traffic (+4.5%), and about the same when everyone pays one account
-(-1.6%, 2 of 5 rounds won). A laptop is a noisy place to measure, so treat these as a direction,
-not a result.
+## Results
+
+On a local test validator with more traffic than fits, earnings per block against Agave's
+built-in scheduler, comparing runs on the same traffic:
+
+| Traffic | `priority` | `fifo` |
+|---|---|---|
+| Transfers that share no accounts | +11.1%, more in 5 of 5 rounds | -2.7%, more in 2 of 5 |
+| A made-up mix | +4.5%, more in 5 of 5 rounds | -15.4%, more in 0 of 5 |
+| Everyone pays one account | -1.6%, more in 2 of 5 rounds | -28.7%, more in 0 of 5 |
+
+**Limits.** This ran on one laptop, in Docker, with other programs open. It is one node with
+made-up traffic, not mainnet, where real traffic and other validators change everything. Blocks
+were limited by how fast the laptop could run transactions, not by Agave's block limit. So these
+numbers show a direction, not what a validator would earn. Full tables, including how long
+transactions waited: [docs/laptop-comparison.md](docs/laptop-comparison.md).
+
+`fifo`, first come first served, is there as a floor: it ignores fees, so it should lose. When
+everyone pays one account, transactions have to run one at a time, which leaves little room for
+better ordering.
+
+Separately, in both orders and all three traffic shapes, 10,000 of 10,000 transfers landed at
+1,000 a second with all memory freed and the session intact.
 
 ## How it works
 
@@ -77,9 +95,14 @@ cargo run --release -p load -- --funder mint.json --shape mix --count 50000 --ra
 
 ## Compare schedulers
 
+With Docker, on Linux or a Mac:
+
 ```sh
-scripts/compare.sh
+scripts/docker.sh
 ```
+
+The first run downloads Agave v4.5.0, or on arm64 builds it from source, which takes about an
+hour. On Linux with Agave v4.5.0 installed, `scripts/compare.sh` does the same without Docker.
 
 This sends more traffic than fits, to Agave's built-in scheduler and to both of ours, and writes
 tables to `results/summary.md`. Every run gets a fresh validator and the same seeds. Only blocks
@@ -89,13 +112,11 @@ the same. A run stops with an error if our scheduler was not the one in charge.
 ## Test it
 
 ```sh
-docker build --platform linux/amd64 -t solana-scheduler-dev .
-docker run --rm --platform linux/amd64 -v "$PWD":/work solana-scheduler-dev cargo test --workspace
+scripts/docker.sh cargo test --workspace
+scripts/docker.sh scripts/live-check.sh
 ```
 
-On macOS `cargo test --workspace` works too, but skips the shared memory tests. On
-Apple silicon the released validator does not run in Docker: it needs `io_uring`, which the x86
-emulation lacks. Building Agave v4.5.0 from source in an arm64 container does work.
+On macOS `cargo test --workspace` also works without Docker, but skips the shared memory tests.
 
 ## Related work
 

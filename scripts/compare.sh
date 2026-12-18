@@ -5,7 +5,7 @@
 # usage: compare.sh [results folder]
 # Settings, with their defaults:
 #   RUNS=5 SHAPES="unrelated hot mix" RATE=3000 COUNT=30000 WORK=45 MAX_TIP=200000
-#   FIRST_SEED=1   change this after tuning, so results are not judged on the same traffic
+#   FIRST_SEED=201  the published results use 201; choose new seeds after any tuning
 set -euo pipefail
 
 runs=${RUNS:-5}
@@ -14,7 +14,7 @@ rate=${RATE:-3000}
 count=${COUNT:-30000}
 work=${WORK:-45}
 max_tip=${MAX_TIP:-200000}
-first_seed=${FIRST_SEED:-1}
+first_seed=${FIRST_SEED:-201}
 schedulers=(builtin fifo priority)
 
 out=${1:-results}
