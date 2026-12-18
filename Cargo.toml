@@ -5,6 +5,7 @@ members = ["load"]
 name = "solana-scheduler"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 # Agave checks these versions on connect. They must match v4.5.0 exactly.

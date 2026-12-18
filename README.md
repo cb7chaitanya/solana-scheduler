@@ -122,3 +122,7 @@ On macOS `cargo test --workspace` also works without Docker, but skips the share
 
 [OliverNChalk/agave-scheduler](https://github.com/OliverNChalk/agave-scheduler) has several
 schedulers for an earlier version of this interface.
+
+## Licence
+
+[Apache-2.0](LICENSE).
