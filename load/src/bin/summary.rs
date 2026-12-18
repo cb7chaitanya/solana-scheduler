@@ -38,42 +38,74 @@ fn tables(runs: &[Value]) -> Result<String> {
     }
 
     let mut out = String::new();
-    for (shape, schedulers) in shapes {
+    for (shape, schedulers) in &shapes {
         writeln!(out, "### {shape}\n")?;
         writeln!(
             out,
-            "| Scheduler | Runs | Earned per block, lamports | Against {BASELINE} | \
-             Transactions per block | Cost units per block | Slots waited, typical / slowest 5% |"
+            "| Scheduler | Runs | Earned per block, lamports | Against {BASELINE}, same round | \
+             Rounds won | Transactions per block | Cost units per block | \
+             Slots waited, typical / slowest 5% |"
         )?;
-        writeln!(out, "|---|---|---|---|---|---|---|")?;
-        let baseline = schedulers
-            .get(BASELINE)
-            .map(|runs| spread(runs, "earned_per_block"))
-            .transpose()?;
+        writeln!(out, "|---|---|---|---|---|---|---|---|")?;
+        let baseline = schedulers.get(BASELINE);
         for (scheduler, runs) in schedulers {
-            let earned = spread(&runs, "earned_per_block")?;
-            let against = baseline.as_ref().map_or("-".to_string(), |baseline| {
-                let change = earned.middle as f64 / baseline.middle as f64 - 1.0;
-                format!("{:+.1}%", change * 100.0)
-            });
+            let (against, won) = match baseline {
+                Some(baseline) if *scheduler != BASELINE => against(runs, baseline)?,
+                _ => ("-".to_string(), "-".to_string()),
+            };
             writeln!(
                 out,
-                "| {scheduler} | {} | {} | {against} | {} | {} | {} / {} |",
+                "| {scheduler} | {} | {} | {against} | {won} | {} | {} | {} / {} |",
                 runs.len(),
-                earned.show(),
-                spread(&runs, "transactions_per_block")?.show(),
-                spread(&runs, "cost_per_block")?.show(),
-                spread(&runs, "wait_typical")?.middle,
-                spread(&runs, "wait_slowest")?.middle,
+                spread(runs, "earned_per_block")?.show(),
+                spread(runs, "transactions_per_block")?.show(),
+                spread(runs, "cost_per_block")?.show(),
+                spread(runs, "wait_typical")?.middle,
+                spread(runs, "wait_slowest")?.middle,
             )?;
         }
         writeln!(out)?;
     }
     writeln!(
         out,
-        "Each figure is the middle run, with the lowest and highest in brackets."
+        "Each figure is the middle run, with the lowest and highest in brackets. A round runs \
+         every scheduler on the same traffic, one after another, so comparing within a round \
+         cancels out slow changes in the machine's speed."
     )?;
     Ok(out)
+}
+
+/// The middle change in earnings against the baseline's run in the same round, and how many
+/// rounds were won.
+fn against(runs: &[&Value], baseline: &[&Value]) -> Result<(String, String)> {
+    let number = |run: &Value, key: &str| {
+        run[key]
+            .as_u64()
+            .with_context(|| format!("no {key}: {run}"))
+    };
+    let mut changes = Vec::new();
+    for run in runs {
+        let seed = number(run, "seed")?;
+        let Some(same_round) = baseline
+            .iter()
+            .find(|other| other["seed"].as_u64() == Some(seed))
+        else {
+            continue;
+        };
+        let earned = number(run, "earned_per_block")? as f64;
+        changes.push(earned / number(same_round, "earned_per_block")? as f64 - 1.0);
+    }
+    if changes.is_empty() {
+        return Ok(("-".to_string(), "-".to_string()));
+    }
+    changes.sort_by(f64::total_cmp);
+    let last = changes.len() - 1;
+    let middle = (changes[last / 2] + changes[last.div_ceil(2)]) / 2.0;
+    let won = changes.iter().filter(|change| **change > 0.0).count();
+    Ok((
+        format!("{:+.1}%", middle * 100.0),
+        format!("{won} of {}", changes.len()),
+    ))
 }
 
 struct Spread {
@@ -125,30 +157,32 @@ fn with_commas(number: u64) -> String {
 mod tests {
     use {super::*, serde_json::json};
 
-    fn run(label: &str, earned: u64) -> Value {
+    fn run(label: &str, seed: u64, earned: u64) -> Value {
         json!({
-            "shape": "hot", "label": label, "earned_per_block": earned,
+            "shape": "hot", "label": label, "seed": seed, "earned_per_block": earned,
             "transactions_per_block": 1, "cost_per_block": 1234567,
             "wait_typical": 1, "wait_slowest": 2,
         })
     }
 
     #[test]
-    fn compares_middle_runs_with_the_baseline() {
+    fn compares_with_the_baseline_in_the_same_round() {
         let runs = [
-            run("builtin", 100),
-            run("builtin", 300),
-            run("builtin", 200),
-            run("ours", 250),
-            run("ours", 270),
+            run("builtin", 1, 100),
+            run("builtin", 2, 300),
+            run("builtin", 3, 200),
+            // Less than the middle builtin run, but more than in its own round.
+            run("ours", 1, 110),
+            run("ours", 2, 270),
+            run("ours", 3, 260),
         ];
         let tables = tables(&runs).unwrap();
         assert!(
-            tables.contains("| builtin | 3 | 200 (100 to 300) | +0.0% |"),
+            tables.contains("| builtin | 3 | 200 (100 to 300) | - | - |"),
             "{tables}"
         );
         assert!(
-            tables.contains("| ours | 2 | 260 (250 to 270) | +30.0% |"),
+            tables.contains("| ours | 3 | 260 (110 to 270) | +10.0% | 2 of 3 |"),
             "{tables}"
         );
         assert!(tables.contains("1,234,567"), "{tables}");
