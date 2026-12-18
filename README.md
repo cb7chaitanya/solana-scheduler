@@ -5,8 +5,13 @@ which transactions go into its blocks, and in what order.
 
 **Status: works on a local Agave v4.5.0 test validator.** In both orders and all three traffic
 shapes below, 10,000 of 10,000 transfers landed at 1,000 a second, with all memory freed and the
-session intact. That is one node with made-up traffic, not mainnet. There is no comparison with
-Agave's built-in scheduler yet.
+session intact. That is one node with made-up traffic, not mainnet.
+
+In a [first comparison on a laptop](docs/laptop-comparison.md), with more traffic than fits, the
+`priority` order earned more per block than Agave's built-in scheduler in all 5 rounds of unrelated
+transfers (+11%) and of mixed traffic (+4.5%), and about the same when everyone pays one account
+(-1.6%, 2 of 5 rounds won). A laptop is a noisy place to measure, so treat these as a direction,
+not a result.
 
 ## How it works
 
